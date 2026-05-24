@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Alvik</title>
+    <style>
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            background-color: #121212; color: #ffffff;
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+            overflow: hidden; touch-action: none;
+            user-select: none; -webkit-user-select: none;
+        }
+
+        #startOverlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.95); z-index: 1000;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+        }
+        .big-btn {
+            background-color: #007bff; color: white; border: none;
+            padding: 20px 40px; font-size: 24px; border-radius: 12px;
+            font-weight: bold; cursor: pointer; box-shadow: 0 8px 15px rgba(0,0,0,0.5);
+            text-transform: uppercase; transition: 0.2s;
+        }
+        .big-btn:active { background-color: #0056b3; transform: scale(0.95); }
+
+        #mainUI {
+            display: none; 
+            width: 100%; height: 100%;
+            flex-direction: row; justify-content: space-between; align-items: center;
+            padding: 10px; box-sizing: border-box;
+        }
+
+        .left-panel {
+            height: 100%; width: 120px; 
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+        }
+        .right-panel {
+            height: 100%; width: 220px;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+        }
+        
+        .panel-label { margin-bottom: 10px; font-weight: bold; font-size: 14px; letter-spacing: 2px; }
+
+        #throttleContainer {
+            width: 80px; height: 90%;
+            position: relative;
+        }
+        #steeringContainer {
+            width: 100%; height: 80px;
+            position: relative;
+        }
+        
+        canvas {
+            width: 100%; height: 100%;
+            background-color: #1e1e1e; border-radius: 40px;
+            border: 3px solid #333; box-shadow: inset 0 0 15px rgba(0,0,0,0.8);
+            display: block;
+        }
+
+        .center-panel {
+            flex-grow: 1; height: 100%; display: flex; flex-direction: column; 
+            align-items: center; justify-content: flex-start; padding: 0 20px;
+        }
+
+        .status-box {
+            background: #1e1e1e; padding: 10px; border-radius: 8px;
+            margin-bottom: 15px; text-align: center; border: 1px solid #333;
+            width: 100%; max-width: 250px; font-size: 14px;
+        }
+        
+        .btn-group {
+            display: flex; flex-direction: column; gap: 10px;
+            width: 100%; max-width: 250px; margin-bottom: 15px;
+        }
+
+        button.action-btn {
+            color: white; border: none; padding: 12px; font-size: 15px; border-radius: 8px;
+            cursor: pointer; font-weight: bold; width: 100%; transition: 0.2s;
+        }
+        button.action-btn.blue { background-color: #007bff; }
+        button.action-btn.green { background-color: #28a745; }
+        button.action-btn.red { background-color: #dc3545; }
+        button.action-btn.gray { background-color: #444; color: #aaa; }
+        
+        .slider-container { width: 100%; max-width: 250px; text-align: center; font-size: 14px; margin-top: auto; margin-bottom: 20px;}
+        input[type=range] { width: 100%; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+    <div id="startOverlay">
+        <button id="startBtn" class="big-btn">Start</button>
+        <p style="margin-top: 20px; text-align: center; color: #aaa; max-width: 80%;">
+            Obróć telefon POZIOMO przed startem.
+        </p>
+    </div>
+
+    <div id="mainUI">
+        <div class="left-panel">
+            <div class="panel-label">GAZ</div>
+            <div id="throttleContainer">
+                <canvas id="throttleCanvas"></canvas>
+            </div>
+        </div>
+
+        <div class="center-panel">
+            <h3 style="margin: 5px 0 15px 0;">Sterowanie Alvikiem</h3>
+            <div class="status-box">
+                BLE: <span id="bleStatus" style="color:#ff4444; font-weight:bold;">Rozłączony</span>
+            </div>
+            
+            <div class="btn-group">
+                <button id="connectBtn" class="action-btn blue">Połącz z robotem</button>
+                <button id="tiltToggleBtn" class="action-btn green">Akcelerometr: WŁ</button>
+            </div>
+
+            <div class="slider-container">
+                <label>Limit prędkości: <span id="speedValue">20</span>%</label>
+                <input type="range" id="speedSlider" min="10" max="100" value="20">
+            </div>
+        </div>
+
+        <div class="right-panel">
+            <div class="panel-label">SKRĘT</div>
+            <div id="steeringContainer">
+                <canvas id="steeringCanvas"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const SERVICE_UUID = '19b10000-e8f2-537e-4f6c-d104768a1214';
+        const CHARACTERISTIC_UUID = '19b10001-e8f2-537e-4f6c-d104768a1214';
+        
+        let bleDevice, bleCharacteristic;
+        let isConnected = false;
+        let isTiltEnabled = true;
+
+        let speedY = 0, turnX = 0, leftSpeed = 0, rightSpeed = 0, lastSentString = "";
+
+        const startBtn = document.getElementById('startBtn');
+        const startOverlay = document.getElementById('startOverlay');
+        const mainUI = document.getElementById('mainUI');
+        const connectBtn = document.getElementById('connectBtn');
+        const tiltToggleBtn = document.getElementById('tiltToggleBtn');
+        const bleStatusEl = document.getElementById('bleStatus');
+        const speedSlider = document.getElementById('speedSlider');
+        const speedValue = document.getElementById('speedValue');
+
+        startBtn.addEventListener('click', async () => {
+            startOverlay.style.display = 'none';
+            mainUI.style.display = 'flex'; 
+            setupCanvas('throttleCanvas');
+            setupCanvas('steeringCanvas');
+            resetThrottle(); 
+            resetSteering();
+
+            try { if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen().catch(()=>{}); } catch(e){}
+            try { if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape').catch(()=>{}); } catch(e){}
+
+            try {
+                if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+                    const permission = await DeviceMotionEvent.requestPermission();
+                    if (permission === 'granted') window.addEventListener('devicemotion', handleMotion);
+                } else {
+                    window.addEventListener('devicemotion', handleMotion);
+                }
+            } catch (e) { console.warn("Błąd czujników:", e); }
+        });
+
+        connectBtn.addEventListener('click', async () => {
+            if (isConnected) { bleDevice.gatt.disconnect(); return; }
+            try {
+                bleDevice = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'Robot' }], optionalServices: [SERVICE_UUID] });
+                bleDevice.addEventListener('gattserverdisconnected', () => {
+                    isConnected = false;
+                    bleStatusEl.innerText = "Rozłączony"; bleStatusEl.style.color = "#ff4444";
+                    connectBtn.innerText = "Połącz z Robotem"; connectBtn.className = "action-btn blue";
+                    bleCharacteristic = null;
+                });
+                bleStatusEl.innerText = "Łączenie..."; bleStatusEl.style.color = "#ffeb3b";
+                const server = await bleDevice.gatt.connect();
+                const service = await server.getPrimaryService(SERVICE_UUID);
+                bleCharacteristic = await service.getCharacteristic(CHARACTERISTIC_UUID);
+                
+                isConnected = true;
+                bleStatusEl.innerText = "Połączono!"; bleStatusEl.style.color = "#28a745";
+                connectBtn.innerText = "Rozłącz"; connectBtn.className = "action-btn red";
+            } catch (error) {}
+        });
+
+        setInterval(() => {
+            if (isConnected && bleCharacteristic) {
+                const dataString = `${leftSpeed.toFixed(1)},${rightSpeed.toFixed(1)}\n`;
+                if (dataString !== lastSentString) {
+                    const encoder = new TextEncoder();
+                    bleCharacteristic.writeValueWithoutResponse(encoder.encode(dataString)).catch(()=>{});
+                    lastSentString = dataString;
+                }
+            }
+        }, 50);
+
+        speedSlider.addEventListener('input', (e) => {
+            speedValue.innerText = e.target.value;
+            updateMotors();
+        });
+
+        tiltToggleBtn.addEventListener('click', () => {
+            isTiltEnabled = !isTiltEnabled;
+            if (isTiltEnabled) {
+                tiltToggleBtn.innerText = "Akcelerometr: WŁ";
+                tiltToggleBtn.className = "action-btn green";
+            } else {
+                tiltToggleBtn.innerText = "Akcelerometr: WYŁ";
+                tiltToggleBtn.className = "action-btn gray";
+                resetSteering();
+            }
+        });
+
+        function handleMotion(event) {
+            if (!isTiltEnabled) return;
+            let ax = event.accelerationIncludingGravity.x || 0;
+            let ay = event.accelerationIncludingGravity.y || 0;
+            
+            let orientation = (screen.orientation || {}).angle || window.orientation || 90;
+            
+            let rawTilt = 0;
+            
+            if (orientation === 90) {
+                rawTilt = -ay;
+            } else if (orientation === -90 || orientation === 270) {
+                rawTilt = ay;
+            } else if (orientation === 0) {
+                rawTilt = ax;
+            } else if (orientation === 180) {
+                rawTilt = -ax;
+            }
+
+            let angle = Math.asin(Math.max(-1, Math.min(1, rawTilt / 9.81))) * (-180 / Math.PI);
+
+            if (Math.abs(angle) < 3) angle = 0;
+            
+            if (angle > 35) angle = 35;
+            if (angle < -35) angle = -35;
+
+            turnX = (angle / 35.0);
+
+            let visualX = sCenter.x + (turnX * sMaxTravel);
+            drawSteering(visualX);
+            updateMotors();
+        }
+
+        function setupCanvas(id) {
+            const canvas = document.getElementById(id);
+            const ctx = canvas.getContext('2d');
+            const rect = canvas.parentElement.getBoundingClientRect();
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = rect.width * dpr;
+            canvas.height = rect.height * dpr;
+            ctx.scale(dpr, dpr);
+            canvas.logicalWidth = rect.width;
+            canvas.logicalHeight = rect.height;
+        }
+        const tCanvas = document.getElementById('throttleCanvas');
+        const sCanvas = document.getElementById('steeringCanvas');
+        const tCtx = tCanvas.getContext('2d');
+        const sCtx = sCanvas.getContext('2d');
+
+        let tCenter, tMaxTravel, sCenter, sMaxTravel;
+        let throttleTouchId = null; 
+        let steeringTouchId = null;
+
+        function resetThrottle() {
+            tCenter = { x: tCanvas.logicalWidth / 2, y: tCanvas.logicalHeight / 2 };
+            tMaxTravel = (tCanvas.logicalHeight / 2) - 30;
+            speedY = 0;
+            drawThrottle(tCenter.y);
+            updateMotors();
+        }
+
+        function drawThrottle(y) {
+            tCtx.clearRect(0, 0, tCanvas.logicalWidth, tCanvas.logicalHeight);
+            tCtx.beginPath(); tCtx.moveTo(tCenter.x, 15); tCtx.lineTo(tCenter.x, tCanvas.logicalHeight - 15);
+            tCtx.strokeStyle = '#333'; tCtx.lineWidth = 4; tCtx.stroke();
+            tCtx.beginPath(); tCtx.arc(tCenter.x, y, 25, 0, Math.PI * 2);
+            tCtx.fillStyle = '#007bff'; tCtx.fill();
+            tCtx.strokeStyle = '#fff'; tCtx.lineWidth = 3; tCtx.stroke();
+        }
+
+        function resetSteering() {
+            sCenter = { x: sCanvas.logicalWidth / 2, y: sCanvas.logicalHeight / 2 };
+            sMaxTravel = (sCanvas.logicalWidth / 2) - 30;
+            turnX = 0;
+            drawSteering(sCenter.x);
+            if(!isTiltEnabled) updateMotors();
+        }
+
+        function drawSteering(x) {
+            sCtx.clearRect(0, 0, sCanvas.logicalWidth, sCanvas.logicalHeight);
+            sCtx.beginPath(); sCtx.moveTo(15, sCenter.y); sCtx.lineTo(sCanvas.logicalWidth - 15, sCenter.y);
+            sCtx.strokeStyle = '#333'; sCtx.lineWidth = 4; sCtx.stroke();
+            sCtx.beginPath(); sCtx.arc(x, sCenter.y, 25, 0, Math.PI * 2);
+            sCtx.fillStyle = '#ff4444'; sCtx.fill();
+            sCtx.strokeStyle = '#fff'; sCtx.lineWidth = 3; sCtx.stroke();
+        }
+
+        tCanvas.addEventListener('mousedown', (e) => { throttleTouchId = 'mouse'; handleTInput(e.clientY); });
+        window.addEventListener('mousemove', (e) => { if(throttleTouchId === 'mouse') handleTInput(e.clientY); });
+        window.addEventListener('mouseup', () => { if(throttleTouchId === 'mouse') { throttleTouchId = null; resetThrottle(); }});
+
+        sCanvas.addEventListener('mousedown', (e) => { if(isTiltEnabled) return; steeringTouchId = 'mouse'; handleSInput(e.clientX); });
+        window.addEventListener('mousemove', (e) => { if(steeringTouchId === 'mouse') handleSInput(e.clientX); });
+        window.addEventListener('mouseup', () => { if(steeringTouchId === 'mouse') { steeringTouchId = null; resetSteering(); }});
+
+        tCanvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            for(let i=0; i<e.changedTouches.length; i++) {
+                if(throttleTouchId === null) {
+                    throttleTouchId = e.changedTouches[i].identifier;
+                    handleTInput(e.changedTouches[i].clientY);
+                }
+            }
+        }, {passive: false});
+
+        tCanvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            for(let i=0; i<e.changedTouches.length; i++) {
+                if(e.changedTouches[i].identifier === throttleTouchId) {
+                    handleTInput(e.changedTouches[i].clientY);
+                }
+            }
+        }, {passive: false});
+
+        tCanvas.addEventListener('touchend', (e) => {
+            e.preventDefault();
+            for(let i=0; i<e.changedTouches.length; i++) {
+                if(e.changedTouches[i].identifier === throttleTouchId) {
+                    throttleTouchId = null; resetThrottle();
+                }
+            }
+        }, {passive: false});
+
+        sCanvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if(isTiltEnabled) return;
+            for(let i=0; i<e.changedTouches.length; i++) {
+                if(steeringTouchId === null) {
+                    steeringTouchId = e.changedTouches[i].identifier;
+                    handleSInput(e.changedTouches[i].clientX);
+                }
+            }
+        }, {passive: false});
+
+        sCanvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            for(let i=0; i<e.changedTouches.length; i++) {
+                if(e.changedTouches[i].identifier === steeringTouchId) {
+                    handleSInput(e.changedTouches[i].clientX);
+                }
+            }
+        }, {passive: false});
+
+        sCanvas.addEventListener('touchend', (e) => {
+            e.preventDefault();
+            for(let i=0; i<e.changedTouches.length; i++) {
+                if(e.changedTouches[i].identifier === steeringTouchId) {
+                    steeringTouchId = null; resetSteering();
+                }
+            }
+        }, {passive: false});
+
+        function handleTInput(clientY) {
+            const rect = tCanvas.getBoundingClientRect();
+            let y = clientY - rect.top;
+            if (y < tCenter.y - tMaxTravel) y = tCenter.y - tMaxTravel;
+            if (y > tCenter.y + tMaxTravel) y = tCenter.y + tMaxTravel;
+            drawThrottle(y);
+            speedY = -(y - tCenter.y) / tMaxTravel;
+            updateMotors();
+        }
+
+        function handleSInput(clientX) {
+            const rect = sCanvas.getBoundingClientRect();
+            let x = clientX - rect.left;
+            if (x < sCenter.x - sMaxTravel) x = sCenter.x - sMaxTravel;
+            if (x > sCenter.x + sMaxTravel) x = sCenter.x + sMaxTravel;
+            drawSteering(x);
+            turnX = (x - sCenter.x) / sMaxTravel;
+            updateMotors();
+        }
+
+        function updateMotors() {
+            let forward = speedY;
+            let turn = turnX;
+
+            if (Math.abs(forward) < 0.05) {
+                leftSpeed = 0; rightSpeed = 0;
+                return;
+            }
+
+            let vL, vR;
+            if (turn >= 0) { 
+                vL = forward; vR = forward * (1 - 2 * turn);
+            } else { 
+                vL = forward * (1 + 2 * turn); vR = forward;
+            }
+
+            let maxVal = Math.max(Math.abs(vL), Math.abs(vR));
+            if (maxVal > 1.0) { vL /= maxVal; vR /= maxVal; }
+
+            const maxSpeed = parseFloat(speedSlider.value);
+            leftSpeed = vL * maxSpeed; rightSpeed = vR * maxSpeed;
+        }
+
+        window.addEventListener('resize', () => {
+            if(mainUI.style.display === 'flex') {
+                setupCanvas('throttleCanvas');
+                setupCanvas('steeringCanvas');
+                resetThrottle();
+                resetSteering();
+            }
+        });
+    </script>
+</body>
+</html>
